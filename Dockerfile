@@ -1,0 +1,11 @@
+FROM maven:3.9-eclipse-temurin-21 AS build
+WORKDIR /src
+COPY pom.xml .
+RUN mvn -B -q dependency:go-offline
+COPY src ./src
+RUN mvn -B -q package -DskipTests
+
+FROM eclipse-temurin:21-jre
+COPY --from=build /src/target/metadata-service.jar /app/metadata-service.jar
+EXPOSE 8080
+ENTRYPOINT ["java", "-jar", "/app/metadata-service.jar", "--host", "0.0.0.0", "--port", "8080"]
