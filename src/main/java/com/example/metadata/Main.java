@@ -36,9 +36,13 @@ public final class Main {
                     case "never" -> DiskStore.Fsync.NEVER;
                     default -> throw new IllegalArgumentException("--fsync must be always or never");
                 };
+                case "-v", "--version" -> {
+                    System.out.println("metadata-service " + version());
+                    return;
+                }
                 case "-h", "--help" -> {
                     System.out.println("usage: metadata-service [--port 8080] [--host 127.0.0.1] [--shards 4]"
-                            + " [--data-dir DIR] [--fsync always|never]");
+                            + " [--data-dir DIR] [--fsync always|never] [--version]");
                     return;
                 }
                 default -> {
@@ -58,8 +62,14 @@ public final class Main {
             api.stop();
             svc.close();
         }));
-        System.out.printf("metadata-service listening on http://%s:%d with %d shards, %s%n", host, api.port(), shards,
+        System.out.printf("metadata-service " + version() + " listening on http://%s:%d with %d shards, %s%n", host, api.port(), shards,
                 dataDir == null ? "in memory only" : "data in " + dataDir.toAbsolutePath() + " (fsync " + fsync.name().toLowerCase() + ")");
+    }
+
+    /** Version from the jar manifest, or "dev" when run from classes. */
+    static String version() {
+        String v = Main.class.getPackage().getImplementationVersion();
+        return v == null ? "dev" : v;
     }
 
     private static String value(String[] args, int i, String flag) {

@@ -1,6 +1,7 @@
 # Metadata Service
 
 [![CI](https://github.com/aaf091/Metadata_Service/actions/workflows/ci.yml/badge.svg)](https://github.com/aaf091/Metadata_Service/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/aaf091/Metadata_Service)](https://github.com/aaf091/Metadata_Service/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Java 21](https://img.shields.io/badge/Java-21-orange)
 
@@ -27,7 +28,16 @@ Objects are identified by a bucket and a key. Each object is routed to one shard
 
 ## Quick start
 
-Run the HTTP server:
+Download the jar from the [latest release](https://github.com/aaf091/Metadata_Service/releases/latest) and run it (Java 21 required):
+
+```bash
+curl -LO https://github.com/aaf091/Metadata_Service/releases/download/v0.2.0/metadata-service-0.2.0.jar
+java -jar metadata-service-0.2.0.jar --port 8080 --data-dir ./data
+```
+
+Each release also includes a `.sha256` file for checking the download (`shasum -a 256 -c metadata-service-0.2.0.jar.sha256`).
+
+Or build from source:
 
 ```bash
 mvn package
@@ -67,6 +77,7 @@ curl localhost:8080/admin/shards
 | `--host` | `127.0.0.1` | Address to bind. Use `0.0.0.0` to accept connections from other machines. |
 | `--shards` | `4` | Number of in-memory shards. |
 | `--data-dir` | none | Directory for data files. Without it, nothing is saved. |
+| `--version` | | Print the version and exit. |
 | `--fsync` | `always` | `always` flushes every write to disk, so writes survive power loss. `never` leaves flushing to the OS: much faster, and safe if the process crashes, but writes from the last few seconds can be lost if the machine loses power. |
 
 ## Build and test
@@ -267,6 +278,18 @@ The data directory holds three files:
 - The HTTP server has no authentication. By default it listens only on 127.0.0.1; don't expose it to untrusted networks.
 - Adding or removing a shard checks every stored key, which is fine for small data sets but slow for very large ones.
 - Changes to more than one key at a time are not atomic, and listings give no consistent snapshot across shards.
+
+## Releasing
+
+Releases are published by GitHub Actions ([`release.yml`](.github/workflows/release.yml)) when a version tag is pushed:
+
+1. Set the new version in `pom.xml` (e.g. `0.3.0`) and commit it.
+2. Tag the commit and push the tag:
+   ```bash
+   git tag v0.3.0 && git push origin v0.3.0
+   ```
+
+The workflow checks that the tag matches the `pom.xml` version, runs the tests, and creates a GitHub Release with `metadata-service-<version>.jar`, its SHA-256 checksum, and notes generated from the commits since the previous release.
 
 ## Contributing
 

@@ -6,7 +6,7 @@
 
   <groupId>com.example</groupId>
   <artifactId>metadata-service</artifactId>
-  <version>0.1.0</version>
+  <version>0.2.0</version>
   <packaging>jar</packaging>
 
   <name>Metadata Service</name>
@@ -46,6 +46,7 @@
           <archive>
             <manifest>
               <mainClass>com.example.metadata.Main</mainClass>
+              <addDefaultImplementationEntries>true</addDefaultImplementationEntries>
             </manifest>
           </archive>
         </configuration>
