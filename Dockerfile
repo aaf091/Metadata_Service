@@ -1,6 +1,6 @@
 # Build once on the build machine's own architecture: Java bytecode is portable,
 # so multi-arch images don't need an emulated Maven build.
-FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-21 AS build
+FROM --platform=$BUILDPLATFORM maven:3.10.0-eclipse-temurin-27 AS build
 WORKDIR /src
 COPY pom.xml .
 RUN mvn -B -q dependency:go-offline
