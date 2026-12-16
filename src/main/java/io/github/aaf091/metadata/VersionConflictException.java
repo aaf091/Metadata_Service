@@ -1,4 +1,4 @@
-package com.example.metadata;
+package io.github.aaf091.metadata;
 
 /** Thrown when a conditional write or delete sees a different version than expected. */
 public class VersionConflictException extends RuntimeException {

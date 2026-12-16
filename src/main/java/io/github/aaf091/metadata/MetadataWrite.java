@@ -1,4 +1,4 @@
-package com.example.metadata;
+package io.github.aaf091.metadata;
 
 import java.util.Map;
 

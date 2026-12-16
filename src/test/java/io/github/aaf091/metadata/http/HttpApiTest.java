@@ -1,8 +1,8 @@
-package com.example.metadata.http;
+package io.github.aaf091.metadata.http;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import com.example.metadata.MetadataService;
+import io.github.aaf091.metadata.MetadataService;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;

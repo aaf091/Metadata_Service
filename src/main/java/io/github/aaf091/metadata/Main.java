@@ -1,6 +1,6 @@
-package com.example.metadata;
+package io.github.aaf091.metadata;
 
-import com.example.metadata.http.HttpApi;
+import io.github.aaf091.metadata.http.HttpApi;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
 import java.util.ArrayList;

@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/aaf091/Metadata_Service/actions/workflows/ci.yml/badge.svg)](https://github.com/aaf091/Metadata_Service/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/aaf091/Metadata_Service)](https://github.com/aaf091/Metadata_Service/releases/latest)
+[![Docker image](https://img.shields.io/badge/docker-ghcr.io%2Faaf091%2Fmetadata--service-2496ED?logo=docker&logoColor=white)](https://github.com/aaf091/Metadata_Service/pkgs/container/metadata-service)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Java 21](https://img.shields.io/badge/Java-21-orange)
 
@@ -10,6 +11,33 @@ A small, sharded key-value store for object metadata (size, content type, ETag, 
 It's a compact, readable reference for the metadata layer of an object store (like the index behind S3-style buckets): consistent-hash sharding, optimistic concurrency with versions, sorted listing merged across shards, and moving keys when shards are added or removed. It's useful for learning, for prototypes and as a test double for services that need an object-metadata index.
 
 Objects are identified by a bucket and a key. Each object is routed to one shard by a consistent-hash ring, and shards can be added or removed while the service is running.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    client([Client]) -- "HTTP / JSON" --> api["HttpApi"]
+    lib([Java code]) -- "library calls" --> svc
+    api --> svc["MetadataService<br/>versions and conditional writes"]
+    svc -- "hash(bucket + key)" --> ring(("Consistent-hash<br/>ring"))
+    ring --> s0["Shard 0"]
+    ring --> s1["Shard 1"]
+    ring --> s2["Shard …"]
+    ring --> sN["Shard N"]
+    svc -- "① append before applying" --> wal[("wal.log")]
+    svc -. "checkpoint" .-> snap[("snapshot.dat")]
+    snap -. "load at startup" .-> svc
+    wal -. "replay at startup" .-> svc
+```
+
+**A write, step by step**
+
+1. The bucket and key are hashed onto the ring to find the shard that owns the object.
+2. The shard locks that key and checks the expected version, if one was given.
+3. The new state is appended to the write-ahead log (only when a data directory is set).
+4. The shard updates its in-memory sorted map, and the new version is returned.
+
+**A listing** asks every shard for its next matching keys, then merges the results in key order.
 
 ## Features
 
@@ -23,21 +51,27 @@ Objects are identified by a bucket and a key. Each object is routed to one shard
 
 ## Requirements
 
-- JDK 21
-- Maven 3.9 or later
+- To run it: Docker, or Java 21
+- To build it: JDK 21 and Maven 3.9 or later
 
 ## Quick start
 
-Download the jar from the [latest release](https://github.com/aaf091/Metadata_Service/releases/latest) and run it (Java 21 required):
+**With Docker** (no Java needed; images for amd64 and arm64):
 
 ```bash
-curl -LO https://github.com/aaf091/Metadata_Service/releases/download/v0.2.0/metadata-service-0.2.0.jar
-java -jar metadata-service-0.2.0.jar --port 8080 --data-dir ./data
+docker run -p 8080:8080 -v metadata-data:/data ghcr.io/aaf091/metadata-service:latest
 ```
 
-Each release also includes a `.sha256` file for checking the download (`shasum -a 256 -c metadata-service-0.2.0.jar.sha256`).
+**With the jar** from the [latest release](https://github.com/aaf091/Metadata_Service/releases/latest) (Java 21 required):
 
-Or build from source:
+```bash
+curl -LO https://github.com/aaf091/Metadata_Service/releases/download/v0.3.0/metadata-service-0.3.0.jar
+java -jar metadata-service-0.3.0.jar --port 8080 --data-dir ./data
+```
+
+Each release also includes a `.sha256` file for checking the download (`shasum -a 256 -c metadata-service-0.3.0.jar.sha256`).
+
+**From source:**
 
 ```bash
 mvn package
@@ -45,13 +79,6 @@ java -jar target/metadata-service.jar --port 8080 --shards 4 --data-dir ./data
 ```
 
 Leave out `--data-dir` to keep everything in memory only.
-
-Or with Docker:
-
-```bash
-docker build -t metadata-service .
-docker run -p 8080:8080 -v metadata-data:/data metadata-service
-```
 
 Then try it:
 
@@ -140,7 +167,7 @@ A listing returns `{"items": [...], "truncated": true, "nextStartAfter": "2026/b
 ## Library usage
 
 ```java
-import com.example.metadata.*;
+import io.github.aaf091.metadata.*;
 import java.util.List;
 import java.util.Map;
 
@@ -225,7 +252,7 @@ while (true) {
 ## Layout
 
 ```
-src/main/java/com/example/metadata/
+src/main/java/io/github/aaf091/metadata/
   Main.java                     command-line entry point (HTTP server)
   http/HttpApi.java             HTTP/JSON API on the JDK's built-in HTTP server
   http/Json.java                small JSON writer
@@ -239,7 +266,7 @@ src/main/java/com/example/metadata/
   MetadataWrite.java            fields the caller supplies on a write
   ListResult.java               one page of a listing
   VersionConflictException.java
-src/test/java/com/example/metadata/
+src/test/java/io/github/aaf091/metadata/
   MetadataServiceTest.java      reads/writes, version checks, listing, sharding, concurrent access
   ConsistentHashRingTest.java   routing, pinned hash value
   PersistenceTest.java          restarts, checkpoints, torn and corrupt files, crash during checkpoint
@@ -291,9 +318,11 @@ Releases are published by GitHub Actions ([`release.yml`](.github/workflows/rele
 
 The workflow checks that the tag matches the `pom.xml` version, runs the tests, and creates a GitHub Release with `metadata-service-<version>.jar`, its SHA-256 checksum, and notes generated from the commits since the previous release.
 
+The same tag also publishes the Docker image ([`docker.yml`](.github/workflows/docker.yml)) to `ghcr.io/aaf091/metadata-service`, tagged with the full version (`0.3.0`), the minor version (`0.3`) and `latest`, for both amd64 and arm64.
+
 ## Contributing
 
-Issues and pull requests are welcome. Please run `mvn verify` before opening a PR. CI runs the same command on every push and pull request.
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to build, test and open a pull request, and the [`good first issue`](https://github.com/aaf091/Metadata_Service/labels/good%20first%20issue) label for places to start.
 
 ## License
 

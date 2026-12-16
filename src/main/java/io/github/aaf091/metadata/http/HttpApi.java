@@ -1,11 +1,11 @@
-package com.example.metadata.http;
+package io.github.aaf091.metadata.http;
 
-import com.example.metadata.ListResult;
-import com.example.metadata.MetadataService;
-import com.example.metadata.MetadataWrite;
-import com.example.metadata.ObjectId;
-import com.example.metadata.ObjectMetadata;
-import com.example.metadata.VersionConflictException;
+import io.github.aaf091.metadata.ListResult;
+import io.github.aaf091.metadata.MetadataService;
+import io.github.aaf091.metadata.MetadataWrite;
+import io.github.aaf091.metadata.ObjectId;
+import io.github.aaf091.metadata.ObjectMetadata;
+import io.github.aaf091.metadata.VersionConflictException;
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;

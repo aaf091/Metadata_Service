@@ -1,7 +1,7 @@
-package com.example.metadata.http;
+package io.github.aaf091.metadata.http;
 
-import com.example.metadata.ListResult;
-import com.example.metadata.ObjectMetadata;
+import io.github.aaf091.metadata.ListResult;
+import io.github.aaf091.metadata.ObjectMetadata;
 import java.util.Map;
 import java.util.TreeMap;
 

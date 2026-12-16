@@ -1,0 +1,54 @@
+name: Bug report
+description: Something doesn't work as documented
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: The smaller the better. curl commands or a failing JUnit test are ideal.
+      render: bash
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `java -jar metadata-service.jar --version`, or the image tag / commit.
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: How are you running it?
+      options:
+        - HTTP server (jar)
+        - HTTP server (Docker)
+        - Java library
+    validations:
+      required: true
+  - type: dropdown
+    id: storage
+    attributes:
+      label: Storage
+      options:
+        - In memory only
+        - With --data-dir, fsync always
+        - With --data-dir, fsync never
+  - type: textarea
+    id: env
+    attributes:
+      label: Environment
+      description: OS, Java version (`java -version`), anything else relevant.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or stack trace
+      render: text

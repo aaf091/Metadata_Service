@@ -1,4 +1,4 @@
-package com.example.metadata;
+package io.github.aaf091.metadata;
 
 /** One logged change: a full new value for an object, or its removal. */
 sealed interface Mutation {

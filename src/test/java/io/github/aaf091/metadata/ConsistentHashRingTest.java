@@ -1,4 +1,4 @@
-package com.example.metadata;
+package io.github.aaf091.metadata;
 
 import static org.junit.jupiter.api.Assertions.*;
 
