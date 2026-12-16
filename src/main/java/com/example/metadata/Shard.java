@@ -5,16 +5,28 @@ import java.util.List;
 import java.util.NavigableMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListMap;
-import java.util.function.BiFunction;
+import java.util.concurrent.locks.ReentrantLock;
 
-/** One partition of the keyspace: per bucket, a sorted thread-safe map of key to metadata. */
+/**
+ * One partition of the keyspace: per bucket, a sorted thread-safe map of key to
+ * metadata. Reads are lock-free; writers to the same key serialize on a striped lock.
+ */
 final class Shard {
+    private static final int LOCK_STRIPES = 64;
+
     private final String id;
+    private final ReentrantLock[] locks = new ReentrantLock[LOCK_STRIPES];
     private final ConcurrentHashMap<String, ConcurrentSkipListMap<String, ObjectMetadata>> buckets =
             new ConcurrentHashMap<>();
 
     Shard(String id) {
         this.id = id;
+        for (int i = 0; i < LOCK_STRIPES; i++) locks[i] = new ReentrantLock();
+    }
+
+    /** Lock to hold while reading, checking and writing {@code oid}. */
+    ReentrantLock lockFor(ObjectId oid) {
+        return locks[Math.floorMod(oid.hashCode(), LOCK_STRIPES)];
     }
 
     String id() { return id; }
@@ -26,11 +38,6 @@ final class Shard {
     ObjectMetadata get(ObjectId oid) {
         var b = buckets.get(oid.bucket());
         return b == null ? null : b.get(oid.key());
-    }
-
-    /** Atomic read-modify-write of one key. Returning null from fn removes the key. */
-    ObjectMetadata compute(ObjectId oid, BiFunction<String, ObjectMetadata, ObjectMetadata> fn) {
-        return bucket(oid.bucket()).compute(oid.key(), fn);
     }
 
     void putRaw(ObjectMetadata m) { bucket(m.id().bucket()).put(m.id().key(), m); }

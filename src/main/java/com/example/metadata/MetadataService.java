@@ -1,5 +1,8 @@
 package com.example.metadata;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -9,6 +12,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.PriorityQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
@@ -22,8 +27,13 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * <p>Shards can be added or removed at runtime; affected keys are moved to their
  * new owner. Topology changes take an exclusive lock, so they briefly block
  * reads and writes but never expose a half-moved key.
+ *
+ * <p>Created with a constructor, the service is purely in memory. Created with
+ * {@link #open}, every write is first appended to a write-ahead log on disk and
+ * the data survives restarts (see {@link DiskStore}). Which shard owns a key is
+ * not stored, so a restart may use a different set of shards.
  */
-public final class MetadataService {
+public final class MetadataService implements AutoCloseable {
 
     /** Pass as {@code expectedVersion} to require that the object does not exist yet. */
     public static final long MUST_NOT_EXIST = 0;
@@ -32,8 +42,13 @@ public final class MetadataService {
 
     public static final int DEFAULT_VIRTUAL_NODES = 128;
     public static final int MAX_LIST_LIMIT = 1000;
+    /** Log size that triggers an automatic checkpoint, unless overridden. */
+    public static final long DEFAULT_CHECKPOINT_BYTES = 64L * 1024 * 1024;
 
     private final Clock clock;
+    private final DiskStore store; // null when in-memory only
+    private final long checkpointBytes;
+    private final AtomicBoolean checkpointing = new AtomicBoolean();
     private final ConsistentHashRing ring;
     private final Map<String, Shard> shards = new LinkedHashMap<>();
     private final ReentrantReadWriteLock topology = new ReentrantReadWriteLock();
@@ -43,14 +58,59 @@ public final class MetadataService {
     }
 
     public MetadataService(List<String> shardIds, int virtualNodes, Clock clock) {
+        this(shardIds, virtualNodes, clock, null, DiskStore.Fsync.ALWAYS, DEFAULT_CHECKPOINT_BYTES);
+    }
+
+    /**
+     * Opens a durable service whose data lives in {@code dataDir}, recovering
+     * anything already there.
+     *
+     * @throws UncheckedIOException if the directory can't be opened (for example
+     *         another process is using it, or the snapshot is corrupt)
+     */
+    public static MetadataService open(Path dataDir, List<String> shardIds) {
+        return open(dataDir, shardIds, DiskStore.Fsync.ALWAYS);
+    }
+
+    public static MetadataService open(Path dataDir, List<String> shardIds, DiskStore.Fsync fsync) {
+        return open(dataDir, shardIds, DEFAULT_VIRTUAL_NODES, Clock.systemUTC(), fsync, DEFAULT_CHECKPOINT_BYTES);
+    }
+
+    /** Full control; {@code checkpointBytes} is the log size that triggers an automatic checkpoint. */
+    public static MetadataService open(Path dataDir, List<String> shardIds, int virtualNodes, Clock clock,
+                                       DiskStore.Fsync fsync, long checkpointBytes) {
+        return new MetadataService(shardIds, virtualNodes, clock,
+                java.util.Objects.requireNonNull(dataDir, "dataDir"), fsync, checkpointBytes);
+    }
+
+    private MetadataService(List<String> shardIds, int virtualNodes, Clock clock,
+                            Path dataDir, DiskStore.Fsync fsync, long checkpointBytes) {
         if (shardIds.isEmpty()) throw new IllegalArgumentException("need at least one shard");
+        if (checkpointBytes < 1) throw new IllegalArgumentException("checkpointBytes must be >= 1");
         this.clock = clock;
+        this.checkpointBytes = checkpointBytes;
         this.ring = new ConsistentHashRing(virtualNodes);
         for (String id : shardIds) {
             if (shards.putIfAbsent(id, new Shard(id)) != null) {
                 throw new IllegalArgumentException("duplicate shard id: " + id);
             }
             ring.add(id);
+        }
+        if (dataDir == null) {
+            this.store = null;
+        } else {
+            try {
+                this.store = DiskStore.open(dataDir, fsync, this::replay);
+            } catch (IOException e) {
+                throw new UncheckedIOException("could not open data directory " + dataDir, e);
+            }
+        }
+    }
+
+    private void replay(Mutation m) {
+        switch (m) {
+            case Mutation.Put p -> route(p.metadata().id()).putRaw(p.metadata());
+            case Mutation.Delete d -> route(d.id()).removeRaw(d.id());
         }
     }
 
@@ -78,19 +138,30 @@ public final class MetadataService {
      */
     public ObjectMetadata put(ObjectId id, MetadataWrite w, long expectedVersion) {
         if (expectedVersion < ANY_VERSION) throw new IllegalArgumentException("bad expectedVersion");
+        ObjectMetadata next;
         topology.readLock().lock();
         try {
-            return route(id).compute(id, (k, cur) -> {
+            Shard s = route(id);
+            ReentrantLock keyLock = s.lockFor(id);
+            keyLock.lock();
+            try {
+                ObjectMetadata cur = s.get(id);
                 long curVersion = cur == null ? 0 : cur.version();
                 if (expectedVersion != ANY_VERSION && expectedVersion != curVersion) {
                     throw new VersionConflictException(id, expectedVersion, curVersion);
                 }
-                return new ObjectMetadata(id, w.size(), w.contentType(), w.etag(), w.userMetadata(),
+                next = new ObjectMetadata(id, w.size(), w.contentType(), w.etag(), w.userMetadata(),
                         curVersion + 1, clock.instant());
-            });
+                if (store != null) store.append(new Mutation.Put(next)); // log first, then apply
+                s.putRaw(next);
+            } finally {
+                keyLock.unlock();
+            }
         } finally {
             topology.readLock().unlock();
         }
+        maybeCheckpoint();
+        return next;
     }
 
     /** Unconditional delete. Returns the removed metadata, if there was any. */
@@ -106,21 +177,30 @@ public final class MetadataService {
      */
     public Optional<ObjectMetadata> delete(ObjectId id, long expectedVersion) {
         if (expectedVersion == MUST_NOT_EXIST) throw new IllegalArgumentException("cannot delete with MUST_NOT_EXIST");
+        ObjectMetadata cur;
         topology.readLock().lock();
         try {
-            ObjectMetadata[] removed = new ObjectMetadata[1];
-            route(id).compute(id, (k, cur) -> {
+            Shard s = route(id);
+            ReentrantLock keyLock = s.lockFor(id);
+            keyLock.lock();
+            try {
+                cur = s.get(id);
                 long curVersion = cur == null ? 0 : cur.version();
                 if (expectedVersion != ANY_VERSION && expectedVersion != curVersion) {
                     throw new VersionConflictException(id, expectedVersion, curVersion);
                 }
-                removed[0] = cur;
-                return null;
-            });
-            return Optional.ofNullable(removed[0]);
+                if (cur != null) {
+                    if (store != null) store.append(new Mutation.Delete(id));
+                    s.removeRaw(id);
+                }
+            } finally {
+                keyLock.unlock();
+            }
         } finally {
             topology.readLock().unlock();
         }
+        if (cur != null) maybeCheckpoint();
+        return Optional.ofNullable(cur);
     }
 
     // ---- listing -------------------------------------------------------------
@@ -227,6 +307,59 @@ public final class MetadataService {
             return route(id).id();
         } finally {
             topology.readLock().unlock();
+        }
+    }
+
+    // ---- durability ------------------------------------------------------------
+
+    /** True if this service writes to disk. */
+    public boolean isPersistent() {
+        return store != null;
+    }
+
+    /**
+     * Writes a snapshot of all data and empties the write-ahead log, so the next
+     * restart is fast. Blocks reads and writes while it runs. Does nothing for an
+     * in-memory service. Called automatically when the log passes its size limit.
+     */
+    public void checkpoint() {
+        if (store == null) return;
+        topology.writeLock().lock();
+        try {
+            List<ObjectMetadata> all = new ArrayList<>();
+            for (Shard s : shards.values()) all.addAll(s.all());
+            store.checkpoint(all);
+        } finally {
+            topology.writeLock().unlock();
+        }
+    }
+
+    /** Size of the write-ahead log in bytes (0 for an in-memory service). */
+    public long walSize() {
+        return store == null ? 0 : store.walSize();
+    }
+
+    private void maybeCheckpoint() {
+        if (store == null || store.walSize() < checkpointBytes) return;
+        if (!checkpointing.compareAndSet(false, true)) return; // someone else is on it
+        try {
+            if (store.walSize() >= checkpointBytes) checkpoint();
+        } finally {
+            checkpointing.set(false);
+        }
+    }
+
+    /** Flushes and closes the data files. Further writes fail. */
+    @Override
+    public void close() {
+        if (store == null) return;
+        topology.writeLock().lock();
+        try {
+            store.close();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } finally {
+            topology.writeLock().unlock();
         }
     }
 

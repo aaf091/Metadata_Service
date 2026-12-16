@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Java 21](https://img.shields.io/badge/Java-21-orange)
 
-A small, in-memory, sharded key-value store for object metadata (size, content type, ETag, user metadata), written in Java 21 with no runtime dependencies. Use it as a Java library or run it as an HTTP/JSON server.
+A small, sharded key-value store for object metadata (size, content type, ETag, user metadata), written in Java 21 with no runtime dependencies. It keeps everything in memory, can optionally save to disk with a write-ahead log, and runs either as a Java library or as an HTTP/JSON server.
 
 It's a compact, readable reference for the metadata layer of an object store (like the index behind S3-style buckets): consistent-hash sharding, optimistic concurrency with versions, sorted listing merged across shards, and moving keys when shards are added or removed. It's useful for learning, for prototypes and as a test double for services that need an object-metadata index.
 
@@ -16,6 +16,7 @@ Objects are identified by a bucket and a key. Each object is routed to one shard
 - **Atomic single-key operations.** `get`, `put` and `delete` are safe to call from many threads at once.
 - **Versioning and conditional writes.** Every write raises the object's version by one. Pass an expected version to `put` or `delete` to make the change only if nobody else changed the object first; otherwise a `VersionConflictException` is thrown.
 - **Sorted, paginated listing.** List a bucket by key prefix. Results come back in key order, merged across all shards.
+- **Optional persistence to disk.** Every write is appended to a write-ahead log before it's applied, and periodic snapshots keep restarts fast. After a crash, a half-written last record is detected by checksum and dropped.
 - **HTTP/JSON server.** Run it with `java -jar` or Docker. It uses only the JDK's built-in HTTP server and virtual threads.
 - **Changing shards at runtime.** `addShard` and `removeShard` move keys to their new owners. These operations pause reads and writes briefly, so no one ever sees a half-moved key.
 
@@ -30,14 +31,16 @@ Run the HTTP server:
 
 ```bash
 mvn package
-java -jar target/metadata-service.jar --port 8080 --shards 4
+java -jar target/metadata-service.jar --port 8080 --shards 4 --data-dir ./data
 ```
+
+Leave out `--data-dir` to keep everything in memory only.
 
 Or with Docker:
 
 ```bash
 docker build -t metadata-service .
-docker run -p 8080:8080 metadata-service
+docker run -p 8080:8080 -v metadata-data:/data metadata-service
 ```
 
 Then try it:
@@ -58,7 +61,13 @@ curl -X POST localhost:8080/admin/shards/shard-4
 curl localhost:8080/admin/shards
 ```
 
-Command-line options: `--port` (default 8080), `--host` (default 127.0.0.1) and `--shards` (default 4).
+| Option | Default | Meaning |
+|---|---|---|
+| `--port` | `8080` | Port to listen on. |
+| `--host` | `127.0.0.1` | Address to bind. Use `0.0.0.0` to accept connections from other machines. |
+| `--shards` | `4` | Number of in-memory shards. |
+| `--data-dir` | none | Directory for data files. Without it, nothing is saved. |
+| `--fsync` | `always` | `always` flushes every write to disk, so writes survive power loss. `never` leaves flushing to the OS: much faster, and safe if the process crashes, but writes from the last few seconds can be lost if the machine loses power. |
 
 ## Build and test
 
@@ -80,6 +89,7 @@ Request bodies are not used. Object fields are sent in headers, and every respon
 | `GET /admin/shards` | Object count per shard. |
 | `POST /admin/shards/{id}` | Add a shard. Returns the number of keys moved. |
 | `DELETE /admin/shards/{id}` | Remove a shard. Returns the number of keys moved. |
+| `POST /admin/checkpoint` | Write a snapshot and empty the log. Returns `409` if the server has no `--data-dir`. |
 | `GET /health` | Liveness check. |
 
 Keys may contain `/` and are URL-decoded (`%20` becomes a space; a literal `+` stays `+`).
@@ -97,7 +107,7 @@ Keys may contain `/` and are URL-decoded (`%20` becomes a space; a literal `+` s
 
 Every response that involves a specific object carries `x-object-version`, including `412` responses, where it gives the current version (0 if the object is missing).
 
-**Errors** look like `{"error": "version_conflict", "message": "..."}`, with status `400` (bad input), `404`, `405`, `409` (for example, removing the last shard) or `412`.
+**Errors** look like `{"error": "version_conflict", "message": "..."}`, with status `400` (bad input), `404`, `405`, `409` (for example, removing the last shard), `412`, or `503` if a disk write fails.
 
 **Example object**
 
@@ -157,6 +167,22 @@ svc.removeShard("s0");
 System.out.println(svc.shardSizes());
 ```
 
+### Saving to disk
+
+```java
+try (MetadataService svc = MetadataService.open(Path.of("data"), List.of("s0", "s1", "s2", "s3"))) {
+    svc.put(id, MetadataWrite.of(10, "text/plain", "e1"));
+}   // close() flushes and releases the directory
+
+// Next run: everything is recovered when the service opens
+try (MetadataService svc = MetadataService.open(Path.of("data"), List.of("s0", "s1", "s2", "s3"))) {
+    svc.get(id);        // present, with the same version and timestamp
+    svc.checkpoint();   // optional; also runs automatically when the log reaches 64 MiB
+}
+```
+
+`MetadataService.open(dir, shards, DiskStore.Fsync.NEVER)` chooses the faster flushing mode.
+
 ### Retrying after a version conflict
 
 ```java
@@ -182,6 +208,8 @@ while (true) {
 | `list(bucket, prefix, startAfter, limit)` | Returns one page in key order. `limit` must be 1–1000. |
 | `addShard(id)` / `removeShard(id)` | Changes the set of shards and returns the number of keys moved. |
 | `shardSizes()` / `shardOf(id)` | Shows how many objects each shard holds and which shard owns an object. |
+| `MetadataService.open(dir, shards[, fsync])` | Opens a service that saves to `dir`, recovering existing data. |
+| `checkpoint()` / `walSize()` / `close()` | Snapshot and empty the log, get the log's size in bytes, and flush and release the directory. |
 
 ## Layout
 
@@ -190,6 +218,8 @@ src/main/java/com/example/metadata/
   Main.java                     command-line entry point (HTTP server)
   http/HttpApi.java             HTTP/JSON API on the JDK's built-in HTTP server
   http/Json.java                small JSON writer
+  DiskStore.java                write-ahead log, snapshots and recovery
+  Mutation.java                 one logged change (Put or Delete)
   MetadataService.java          public API: routing, conditional writes, listing, adding and removing shards
   ConsistentHashRing.java       hash ring with 128 points per shard by default (MD5-based)
   Shard.java                    per-bucket sorted maps (ConcurrentSkipListMap)
@@ -201,19 +231,39 @@ src/main/java/com/example/metadata/
 src/test/java/com/example/metadata/
   MetadataServiceTest.java      reads/writes, version checks, listing, sharding, concurrent access
   ConsistentHashRingTest.java   routing, pinned hash value
+  PersistenceTest.java          restarts, checkpoints, torn and corrupt files, crash during checkpoint
   http/HttpApiTest.java         HTTP API tests against a real server on a random port
 ```
 
 ## Design notes
 
 - **Routing key:** `bucket + '\0' + key`. Bucket names may not contain NUL, so two different objects can never produce the same routing key.
-- **Locking:** single-key operations hold a shared lock on the shard layout while they run; `addShard` and `removeShard` hold it exclusively while they move keys. Atomicity for one key comes from `ConcurrentSkipListMap.compute`.
+- **Locking:** single-key operations hold a shared lock on the shard layout while they run; `addShard`, `removeShard` and `checkpoint` hold it exclusively. Writes to the same key are serialized by a striped per-key lock in each shard, so checking the version, logging and applying happen as one step. Reads don't take the key lock.
 - **Listing:** each shard returns up to `limit + 1` keys that match. A priority queue merges them in key order, and the extra item shows whether another page exists.
 - **Hash stability:** a test pins the exact hash of one key. Changing the hash function would send existing keys to different shards, so that test fails if the hash ever changes.
 
+## How persistence works
+
+The data directory holds three files:
+
+| File | Contents |
+|---|---|
+| `wal.log` | Write-ahead log: one record per successful write or delete since the last checkpoint. |
+| `snapshot.dat` | Every object as of the last checkpoint. |
+| `LOCK` | Held while the directory is open, so two processes can't use it at once. |
+
+- **Writing.** A write takes a lock on its key, checks the version, appends the new state to the log (and flushes it if `--fsync always`), and only then updates memory. A write that fails its version check is never logged. If appending fails, the write is rejected and memory is unchanged.
+- **Record format.** Each record is `[length][CRC32][payload]`, and each `Put` record holds the object's full state. Replaying a record twice therefore gives the same result.
+- **Checkpoints.** A checkpoint pauses writes, writes all objects to `snapshot.dat.tmp`, flushes it, renames it over `snapshot.dat`, and then empties the log. A crash at any point leaves either the old snapshot plus the full log, or the new snapshot plus a log it already contains. Both recover to the same state.
+- **Recovery.** On startup the service loads the snapshot, then replays the log. If the log ends with a cut-off or corrupt record (a crash mid-write), that record is dropped and the file is trimmed so new writes follow valid data. A corrupt snapshot stops startup with an error instead of silently losing data.
+- **Shards aren't saved.** Which shard holds a key isn't recorded on disk, so you can restart with a different `--shards` count. Shards added or removed at runtime through `/admin/shards` aren't remembered after a restart either.
+
 ## Limitations
 
-- Everything is held in memory and lost when the process stops. Nothing is saved to disk or copied to other shards.
+- All data must fit in memory. The disk files are for recovery, not for holding more data than RAM.
+- Data is stored on one machine. Nothing is copied to other machines.
+- With `--fsync always`, writes queue behind a shared log and each one waits for the disk, so throughput is limited to roughly one write per fsync (a few hundred per second on a typical laptop SSD). Use `--fsync never` when that matters more than surviving power loss.
+- A checkpoint pauses all reads and writes while the snapshot is written.
 - The HTTP server has no authentication. By default it listens only on 127.0.0.1; don't expose it to untrusted networks.
 - Adding or removing a shard checks every stored key, which is fine for small data sets but slow for very large ones.
 - Changes to more than one key at a time are not atomic, and listings give no consistent snapshot across shards.

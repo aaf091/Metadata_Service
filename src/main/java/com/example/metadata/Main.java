@@ -2,6 +2,7 @@ package com.example.metadata;
 
 import com.example.metadata.http.HttpApi;
 import java.net.InetSocketAddress;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -10,7 +11,10 @@ import java.util.List;
  *
  * <pre>
  * java -jar metadata-service.jar [--port 8080] [--host 127.0.0.1] [--shards 4]
+ *                                [--data-dir DIR] [--fsync always|never]
  * </pre>
+ *
+ * Without {@code --data-dir} everything is kept in memory and lost on exit.
  */
 public final class Main {
     private Main() {}
@@ -19,13 +23,22 @@ public final class Main {
         int port = 8080;
         int shards = 4;
         String host = "127.0.0.1";
+        Path dataDir = null;
+        DiskStore.Fsync fsync = DiskStore.Fsync.ALWAYS;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--port" -> port = Integer.parseInt(value(args, ++i, "--port"));
                 case "--shards" -> shards = Integer.parseInt(value(args, ++i, "--shards"));
                 case "--host" -> host = value(args, ++i, "--host");
+                case "--data-dir" -> dataDir = Path.of(value(args, ++i, "--data-dir"));
+                case "--fsync" -> fsync = switch (value(args, ++i, "--fsync")) {
+                    case "always" -> DiskStore.Fsync.ALWAYS;
+                    case "never" -> DiskStore.Fsync.NEVER;
+                    default -> throw new IllegalArgumentException("--fsync must be always or never");
+                };
                 case "-h", "--help" -> {
-                    System.out.println("usage: metadata-service [--port 8080] [--host 127.0.0.1] [--shards 4]");
+                    System.out.println("usage: metadata-service [--port 8080] [--host 127.0.0.1] [--shards 4]"
+                            + " [--data-dir DIR] [--fsync always|never]");
                     return;
                 }
                 default -> {
@@ -38,10 +51,15 @@ public final class Main {
         List<String> ids = new ArrayList<>();
         for (int i = 0; i < shards; i++) ids.add("shard-" + i);
 
-        HttpApi api = new HttpApi(new MetadataService(ids), new InetSocketAddress(host, port));
+        MetadataService svc = dataDir == null ? new MetadataService(ids) : MetadataService.open(dataDir, ids, fsync);
+        HttpApi api = new HttpApi(svc, new InetSocketAddress(host, port));
         api.start();
-        Runtime.getRuntime().addShutdownHook(new Thread(api::stop));
-        System.out.printf("metadata-service listening on http://%s:%d with %d shards%n", host, api.port(), shards);
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            api.stop();
+            svc.close();
+        }));
+        System.out.printf("metadata-service listening on http://%s:%d with %d shards, %s%n", host, api.port(), shards,
+                dataDir == null ? "in memory only" : "data in " + dataDir.toAbsolutePath() + " (fsync " + fsync.name().toLowerCase() + ")");
     }
 
     private static String value(String[] args, int i, String flag) {

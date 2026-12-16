@@ -160,6 +160,28 @@ class HttpApiTest {
     }
 
     @Test
+    void checkpointNeedsPersistentServer() throws Exception {
+        var r = send(req("/admin/checkpoint").POST(HttpRequest.BodyPublishers.noBody()).build());
+        assertEquals(409, r.statusCode());
+    }
+
+    @Test
+    void checkpointOnPersistentServer(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        api.stop();
+        MetadataService svc = MetadataService.open(dir, List.of("a", "b"));
+        api = new HttpApi(svc, new InetSocketAddress("127.0.0.1", 0));
+        api.start();
+        try {
+            put("/buckets/b/objects/k", "x-object-size", "1");
+            var r = send(req("/admin/checkpoint").POST(HttpRequest.BodyPublishers.noBody()).build());
+            assertEquals(200, r.statusCode());
+            assertTrue(r.body().contains("\"walBytes\":8"), r.body());
+        } finally {
+            svc.close();
+        }
+    }
+
+    @Test
     void jsonEscaping() {
         assertEquals("\"a\\\"b\\\\c\\n\\u0001\"", Json.str("a\"b\\c\n\u0001"));
     }

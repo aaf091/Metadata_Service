@@ -33,6 +33,7 @@ import java.util.concurrent.Executors;
  * GET    /admin/shards                        object count per shard
  * POST   /admin/shards/{id}                   add a shard
  * DELETE /admin/shards/{id}                   remove a shard
+ * POST   /admin/checkpoint                    snapshot data to disk and empty the log
  * GET    /health                              liveness
  * </pre>
  */
@@ -72,6 +73,14 @@ public final class HttpApi {
             try {
                 if (path.equals("/health")) {
                     send(ex, 200, "{\"status\":\"ok\"}");
+                } else if (path.equals("/admin/checkpoint")) {
+                    if (!method.equals("POST")) { methodNotAllowed(ex, "POST"); return; }
+                    if (!svc.isPersistent()) {
+                        send(ex, 409, Json.error("not_persistent", "server was started without --data-dir"));
+                        return;
+                    }
+                    svc.checkpoint();
+                    send(ex, 200, "{\"status\":\"ok\",\"walBytes\":" + svc.walSize() + "}");
                 } else if (path.startsWith("/admin/shards")) {
                     admin(ex, method, path);
                 } else if (path.startsWith("/buckets/")) {
@@ -86,6 +95,8 @@ public final class HttpApi {
                 send(ex, 400, Json.error("bad_request", e.getMessage()));
             } catch (IllegalStateException e) {
                 send(ex, 409, Json.error("conflict", e.getMessage()));
+            } catch (java.io.UncheckedIOException e) {
+                send(ex, 503, Json.error("storage_error", String.valueOf(e.getCause())));
             } catch (RuntimeException e) {
                 send(ex, 500, Json.error("internal", String.valueOf(e)));
             }

@@ -7,5 +7,6 @@ RUN mvn -B -q package -DskipTests
 
 FROM eclipse-temurin:21-jre
 COPY --from=build /src/target/metadata-service.jar /app/metadata-service.jar
+VOLUME /data
 EXPOSE 8080
-ENTRYPOINT ["java", "-jar", "/app/metadata-service.jar", "--host", "0.0.0.0", "--port", "8080"]
+ENTRYPOINT ["java", "-jar", "/app/metadata-service.jar", "--host", "0.0.0.0", "--port", "8080", "--data-dir", "/data"]
